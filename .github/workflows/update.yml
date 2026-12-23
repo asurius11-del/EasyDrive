@@ -1,4 +1,4 @@
-name: OSM-Stationsdaten aktualisieren
+name: OSM-Stations- und Straßenkomfortdaten aktualisieren
 
 on:
   schedule:
@@ -35,7 +35,7 @@ jobs:
           tag="stations-$date"
           latest_tag=$(gh release view --json tagName --jq .tagName)
           if [[ "$tag" > "$latest_tag" ]] && ! gh release view "$tag" > /dev/null 2>&1; then
-            gh release create "$tag" release/manifest.json release/stations.zip --title "OSM Deutschland $date" --notes "© OpenStreetMap-Mitwirkende; ODbL 1.0. Quelle: Geofabrik." --latest
+            gh release create "$tag" release/manifest.json release/stations.zip release/roads-detmold.zip --title "OSM Deutschland $date" --notes "© OpenStreetMap-Mitwirkende; ODbL 1.0. Quelle: Geofabrik." --latest
           fi
           # A small version record preserves regular repository activity.
           gh release download --pattern manifest.json --output latest-manifest.json --clobber
