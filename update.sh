@@ -23,4 +23,6 @@ road_date="${road_timestamp:0:10}"
 [[ "$road_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
 java -Xmx1g -cp "$work/graphhopper.jar" BuildOsmRoadComfort.java "$work/detmold-regbez-latest.osm.pbf" "$road_date" "$work/roads-detmold.zip"
 java -Xmx1g -cp "$work/graphhopper.jar" BuildOsmRoadComfort.java "$work/detmold-regbez-latest.osm.pbf" "$road_date" "$work/roads-detmold-v2.zip" 2
+mkdir -p "$work/regions"
+java -Xmx9g -cp "$work/graphhopper.jar" BuildOsmRoadComfort.java "$work/germany-latest.osm.pbf" "$source_date" "$work/regions" regions
 python3 pack_catalog.py "$work" release

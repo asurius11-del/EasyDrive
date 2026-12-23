@@ -4,8 +4,44 @@ import hashlib
 import json
 import shutil
 import zipfile
+import re
 from datetime import date
 from pathlib import Path
+
+
+def package_road_regions(source, output, source_date, minimum_regions=100):
+    packages = {}
+    tiles = 0
+    for path in sorted(source.glob("roads-r*.zip")):
+        match = re.fullmatch(r"roads-(r(\d{2,3})_(\d{2}))\.zip", path.name)
+        assert match, path.name
+        region, row, col = match.groups()
+        with zipfile.ZipFile(path) as archive:
+            fields = archive.read("catalog.txt").decode("utf-8").splitlines()
+            assert fields[:3] == ["2", region, source_date.isoformat()]
+            entries = [item for item in archive.infolist() if item.filename.startswith("tiles/")]
+            assert 0 < len(entries) <= 2500
+            assert archive.testzip() is None
+            for entry in entries:
+                coordinates = re.fullmatch(r"tiles/(\d+)_(\d+)\.bin", entry.filename)
+                assert coordinates and 0 < entry.file_size <= 2 * 1024 * 1024 and entry.file_size % 20 == 0
+                y, x = map(int, coordinates.groups())
+                assert y // 50 == int(row) and x // 50 == int(col)
+            tiles += len(entries)
+        content = path.read_bytes()
+        assert 0 < len(content) <= 64 * 1024 * 1024
+        packages[region] = {"size": len(content), "sha256": hashlib.sha256(content).hexdigest()}
+        shutil.copyfile(path, output / path.name)
+    assert len(packages) >= minimum_regions, f"Only {len(packages)} regional packages"
+    if minimum_regions >= 100:
+        assert tiles > 250_000, f"Only {tiles} Germany road tiles"
+        assert all(any(name.startswith(f"r{latitude}_") for name in packages) for latitude in (94, 100, 110))
+    data = {"schema": 2, "region": "germany", "sourceDate": source_date.isoformat(),
+            "releaseTag": f"stations-{source_date.isoformat()}-v3", "cellTiles": 50, "packages": packages}
+    encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    (output / "road-regions.json").write_bytes(encoded)
+    print(f"Germany road catalog: {len(packages)} packages, {tiles} tiles, {sum(p['size'] for p in packages.values()):,} bytes")
+    return {"sourceDate": source_date.isoformat(), "size": len(encoded), "sha256": hashlib.sha256(encoded).hexdigest()}
 
 
 def main():
@@ -56,6 +92,8 @@ def main():
         manifest[field] = {"sourceDate": road_date.isoformat(), "region": "detmold", "size": len(road_bytes),
                                    "sha256": hashlib.sha256(road_bytes).hexdigest()}
         shutil.copyfile(roads, args.output / filename)
+    if (args.input / "regions").is_dir():
+        manifest["roadRegions"] = package_road_regions(args.input / "regions", args.output, source_date)
     (args.output / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"{source_date}: {len(content):,} bytes, SHA-256 {manifest['sha256']}")
 

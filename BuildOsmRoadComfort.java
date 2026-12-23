@@ -7,6 +7,8 @@ import com.carrotsearch.hppc.LongHashSet;
 import com.carrotsearch.hppc.LongLongHashMap;
 import java.io.*;
 import java.time.LocalDate;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 import java.util.zip.*;
 
@@ -14,6 +16,7 @@ import java.util.zip.*;
 class BuildOsmRoadComfort {
     private static final Set<String> ROADS = Set.of("motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link", "secondary", "secondary_link", "tertiary", "tertiary_link", "unclassified", "residential", "living_street", "service", "track", "road");
     private static final int GRID = 10_000; // 0.01 degree in microdegrees
+    private static final int REGION_TILES = 50;
     private record Road(long[] nodes, int attributes, int widthCm, int roadType) {}
     private static double number(String value) {
         try { return Double.parseDouble(value.trim().replace(',', '.').replaceAll("\\s*m$", "")); }
@@ -76,9 +79,24 @@ class BuildOsmRoadComfort {
         return new OSMInputFile(file).setWorkerThreads(2).setSkipOptions(skip).open();
     }
     private static long pack(int lat, int lon) { return ((long) lat << 32) | (lon & 0xFFFFFFFFL); }
+    private static String region(int y, int x) {
+        return "r" + Math.floorDiv(y, REGION_TILES) + "_" + Math.floorDiv(x, REGION_TILES);
+    }
+    private static void writeSegment(DataOutputStream out, int y1, int x1, int y2, int x2, Road road, int version) throws IOException {
+        out.writeInt(y1); out.writeInt(x1); out.writeInt(y2); out.writeInt(x2); out.writeByte(road.attributes);
+        if (version == 2) { out.writeShort(road.widthCm); out.writeByte(road.roadType); }
+    }
+    private static void writeZip(Path path, String region, LocalDate date, int version, Map<String, ByteArrayOutputStream> tiles) throws IOException {
+        try(var zip=new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(path)))) {
+            zip.putNextEntry(new ZipEntry("catalog.txt"));
+            zip.write((version+"\n"+region+"\n"+date+"\n© OpenStreetMap-Mitwirkende, ODbL 1.0\nhttps://www.openstreetmap.org/copyright\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)); zip.closeEntry();
+            for(var tile:tiles.entrySet()) { zip.putNextEntry(new ZipEntry("tiles/"+tile.getKey()+".bin")); tile.getValue().writeTo(zip); zip.closeEntry(); }
+        }
+    }
     public static void main(String[] args) throws Exception {
-        if (args.length < 3 || args.length > 4) throw new IllegalArgumentException("input.pbf source-date output.zip [1|2]");
-        int version = args.length == 4 ? Integer.parseInt(args[3]) : 1;
+        if (args.length < 3 || args.length > 4) throw new IllegalArgumentException("input.pbf source-date output.zip-or-directory [1|2|regions]");
+        boolean regions = args.length == 4 && args[3].equals("regions");
+        int version = regions ? 2 : args.length == 4 ? Integer.parseInt(args[3]) : 1;
         if (version != 1 && version != 2) throw new IllegalArgumentException("Unsupported catalog version");
         File pbf = new File(args[0]); LocalDate date = LocalDate.parse(args[1]);
         var roads = new ArrayList<Road>(); var needed = new LongHashSet();
@@ -97,7 +115,13 @@ class BuildOsmRoadComfort {
             while ((element = reader.getNext()) != null) if (element instanceof ReaderNode node && needed.contains(node.getId()))
                 points.put(node.getId(), pack((int)Math.round(node.getLat()*1e6), (int)Math.round(node.getLon()*1e6)));
         }
+        needed = null;
+        System.out.printf("Loaded %,d road ways and %,d road nodes%n", roads.size(), points.size());
         var tiles = new TreeMap<String, ByteArrayOutputStream>(); long segments = 0;
+        Path output = Path.of(args[2]);
+        Path spool = regions ? Files.createTempDirectory(output.toAbsolutePath().getParent(), "road-spool-") : null;
+        var regionStreams = new TreeMap<String, DataOutputStream>();
+        try {
         for (Road road : roads) for (int i=1; i<road.nodes.length; i++) {
             if (!points.containsKey(road.nodes[i-1]) || !points.containsKey(road.nodes[i])) continue;
             long a = points.get(road.nodes[i-1]), b = points.get(road.nodes[i]);
@@ -107,17 +131,51 @@ class BuildOsmRoadComfort {
             int minX=Math.floorDiv(Math.min(x1,x2)-500,GRID), maxX=Math.floorDiv(Math.max(x1,x2)+500,GRID);
             if ((long)(maxY-minY+1)*(maxX-minX+1)>1000) continue;
             for(int y=minY;y<=maxY;y++) for(int x=minX;x<=maxX;x++) {
-                var out = new DataOutputStream(tiles.computeIfAbsent(y+"_"+x, k->new ByteArrayOutputStream()));
-                out.writeInt(y1); out.writeInt(x1); out.writeInt(y2); out.writeInt(x2); out.writeByte(road.attributes);
-                if (version == 2) { out.writeShort(road.widthCm); out.writeByte(road.roadType); }
+                if (regions) {
+                    if (y < 4700 || y >= 5600 || x < 500 || x >= 1600) continue;
+                    String id = region(y,x);
+                    var out = regionStreams.get(id);
+                    if (out == null) {
+                        out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(spool.resolve(id+".bin")), 65536));
+                        regionStreams.put(id,out);
+                    }
+                    out.writeInt(y); out.writeInt(x);
+                    writeSegment(out,y1,x1,y2,x2,road,version);
+                } else {
+                    var out = new DataOutputStream(tiles.computeIfAbsent(y+"_"+x, k->new ByteArrayOutputStream()));
+                    writeSegment(out,y1,x1,y2,x2,road,version);
+                }
             }
             segments++;
         }
-        try(var zip=new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(args[2])))) {
-            zip.putNextEntry(new ZipEntry("catalog.txt"));
-            zip.write((version+"\ndetmold\n"+date+"\n© OpenStreetMap-Mitwirkende, ODbL 1.0\nhttps://www.openstreetmap.org/copyright\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)); zip.closeEntry();
-            for(var tile:tiles.entrySet()) { zip.putNextEntry(new ZipEntry("tiles/"+tile.getKey()+".bin")); tile.getValue().writeTo(zip); zip.closeEntry(); }
+        } finally {
+            for (var stream : regionStreams.values()) stream.close();
         }
-        System.out.printf("%d ways, %d segments, %d tiles%n", roads.size(),segments,tiles.size());
+        int wayCount=roads.size();
+        roads=null; points=null;
+        if (!regions) {
+            writeZip(output,"detmold",date,version,tiles);
+            System.out.printf("%d ways, %d segments, %d tiles%n", wayCount,segments,tiles.size());
+            return;
+        }
+        Files.createDirectories(output);
+        int totalTiles=0;
+        for (String id : regionStreams.keySet()) {
+            Path file=spool.resolve(id+".bin");
+            try(var in=new DataInputStream(new BufferedInputStream(Files.newInputStream(file),65536))) {
+                byte[] record=new byte[20];
+                for (long count=Files.size(file)/28; count>0; count--) {
+                    String key=in.readInt()+"_"+in.readInt();
+                    in.readFully(record);
+                    tiles.computeIfAbsent(key,k->new ByteArrayOutputStream()).write(record);
+                }
+                if (in.read()!=-1) throw new IOException("Incomplete road record");
+            }
+            writeZip(output.resolve("roads-"+id+".zip"),id,date,2,tiles);
+            totalTiles+=tiles.size(); tiles.clear();
+            Files.delete(file);
+        }
+        Files.delete(spool);
+        System.out.printf("%d ways, %d segments, %d tiles, %d regional packages%n",wayCount,segments,totalTiles,regionStreams.size());
     }
 }
