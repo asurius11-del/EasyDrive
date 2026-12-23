@@ -22,4 +22,5 @@ road_timestamp="$(osmium fileinfo -g header.option.osmosis_replication_timestamp
 road_date="${road_timestamp:0:10}"
 [[ "$road_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
 java -Xmx1g -cp "$work/graphhopper.jar" BuildOsmRoadComfort.java "$work/detmold-regbez-latest.osm.pbf" "$road_date" "$work/roads-detmold.zip"
+java -Xmx1g -cp "$work/graphhopper.jar" BuildOsmRoadComfort.java "$work/detmold-regbez-latest.osm.pbf" "$road_date" "$work/roads-detmold-v2.zip" 2
 python3 pack_catalog.py "$work" release

@@ -14,7 +14,7 @@ import java.util.zip.*;
 class BuildOsmRoadComfort {
     private static final Set<String> ROADS = Set.of("motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link", "secondary", "secondary_link", "tertiary", "tertiary_link", "unclassified", "residential", "living_street", "service", "track", "road");
     private static final int GRID = 10_000; // 0.01 degree in microdegrees
-    private record Road(long[] nodes, int attributes) {}
+    private record Road(long[] nodes, int attributes, int widthCm, int roadType) {}
     private static double number(String value) {
         try { return Double.parseDouble(value.trim().replace(',', '.').replaceAll("\\s*m$", "")); }
         catch (NumberFormatException ignored) { return Double.NaN; }
@@ -42,12 +42,44 @@ class BuildOsmRoadComfort {
         boolean motorway = highway.startsWith("motorway");
         return size | (light << 3) | (motorway ? 32 : 0);
     }
+    private static Road road(ReaderWay way, long[] nodes) {
+        String highway = way.getTag("highway", ""), one = way.getTag("oneway", "");
+        boolean oneWay = Set.of("yes", "1", "-1", "true").contains(one) || highway.equals("motorway") || way.getTag("junction", "").equals("roundabout");
+        int roadClass = switch (highway.replace("_link", "")) {
+            case "motorway" -> 1;
+            case "trunk", "primary" -> 2;
+            case "secondary" -> 3;
+            case "tertiary" -> 4;
+            case "residential", "unclassified", "living_street", "road" -> 5;
+            case "service", "track" -> 6;
+            default -> 0;
+        };
+        int attributes = attributes(way);
+        double width = number(way.getTag("width:effective", ""));
+        if (!Double.isFinite(width) || width <= 0) width = number(way.getTag("width:carriageway", ""));
+        if (!Double.isFinite(width) || width <= 0) width = number(way.getTag("width", ""));
+        boolean measured = Double.isFinite(width) && width > 0;
+        if (!measured) {
+            width = number(way.getTag("est_width", ""));
+            if (!Double.isFinite(width) || width <= 0) {
+                double lanes = number(way.getTag("lanes", ""));
+                if (Double.isFinite(lanes) && lanes >= 1 && lanes <= 10) width = lanes * 2.8;
+            }
+        }
+        int cm = Double.isFinite(width) && width > 0 && width <= 30 ? (int)Math.round(width * 100) : 0;
+        if (way.getTag("narrow", "").equals("yes")) { cm = 0; attributes = (attributes & ~7) | 1; }
+        else if (cm > 0) attributes = (attributes & ~7) | (measured ? 3 : 4);
+        else attributes &= ~7;
+        return new Road(nodes, attributes, cm, roadClass | (oneWay ? 128 : 0));
+    }
     private static OSMInputFile open(File file, SkipOptions skip) throws Exception {
         return new OSMInputFile(file).setWorkerThreads(2).setSkipOptions(skip).open();
     }
     private static long pack(int lat, int lon) { return ((long) lat << 32) | (lon & 0xFFFFFFFFL); }
     public static void main(String[] args) throws Exception {
-        if (args.length != 3) throw new IllegalArgumentException("input.pbf source-date output.zip");
+        if (args.length < 3 || args.length > 4) throw new IllegalArgumentException("input.pbf source-date output.zip [1|2]");
+        int version = args.length == 4 ? Integer.parseInt(args[3]) : 1;
+        if (version != 1 && version != 2) throw new IllegalArgumentException("Unsupported catalog version");
         File pbf = new File(args[0]); LocalDate date = LocalDate.parse(args[1]);
         var roads = new ArrayList<Road>(); var needed = new LongHashSet();
         try (var reader = open(pbf, new SkipOptions(true, false, true))) {
@@ -55,7 +87,7 @@ class BuildOsmRoadComfort {
             while ((element = reader.getNext()) != null) {
                 if (!(element instanceof ReaderWay way) || !ROADS.contains(way.getTag("highway", ""))) continue;
                 long[] nodes = way.getNodes().toArray(); if (nodes.length < 2) continue;
-                roads.add(new Road(nodes, attributes(way)));
+                roads.add(version == 2 ? road(way, nodes) : new Road(nodes, attributes(way), 0, 0));
                 for (long id : nodes) needed.add(id);
             }
         }
@@ -77,12 +109,13 @@ class BuildOsmRoadComfort {
             for(int y=minY;y<=maxY;y++) for(int x=minX;x<=maxX;x++) {
                 var out = new DataOutputStream(tiles.computeIfAbsent(y+"_"+x, k->new ByteArrayOutputStream()));
                 out.writeInt(y1); out.writeInt(x1); out.writeInt(y2); out.writeInt(x2); out.writeByte(road.attributes);
+                if (version == 2) { out.writeShort(road.widthCm); out.writeByte(road.roadType); }
             }
             segments++;
         }
         try(var zip=new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(args[2])))) {
             zip.putNextEntry(new ZipEntry("catalog.txt"));
-            zip.write(("1\ndetmold\n"+date+"\n© OpenStreetMap-Mitwirkende, ODbL 1.0\nhttps://www.openstreetmap.org/copyright\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)); zip.closeEntry();
+            zip.write((version+"\ndetmold\n"+date+"\n© OpenStreetMap-Mitwirkende, ODbL 1.0\nhttps://www.openstreetmap.org/copyright\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)); zip.closeEntry();
             for(var tile:tiles.entrySet()) { zip.putNextEntry(new ZipEntry("tiles/"+tile.getKey()+".bin")); tile.getValue().writeTo(zip); zip.closeEntry(); }
         }
         System.out.printf("%d ways, %d segments, %d tiles%n", roads.size(),segments,tiles.size());

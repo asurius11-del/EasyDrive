@@ -39,20 +39,23 @@ def main():
     content = archive.read_bytes()
     assert len(content) <= 16 * 1024 * 1024
     manifest = {**metadata, "size": len(content), "sha256": hashlib.sha256(content).hexdigest()}
-    roads = args.input / "roads-detmold.zip"
-    if roads.exists():
+    for version, filename, field in ((1, "roads-detmold.zip", "roadComfort"),
+                                     (2, "roads-detmold-v2.zip", "roadComfortV2")):
+        roads = args.input / filename
+        if not roads.exists():
+            continue
         with zipfile.ZipFile(roads) as road_zip:
             fields = road_zip.read("catalog.txt").decode("utf-8").splitlines()
-            assert fields[:2] == ["1", "detmold"]
+            assert fields[:2] == [str(version), "detmold"]
             road_date = date.fromisoformat(fields[2])
             assert road_date <= date.today()
             assert len([item for item in road_zip.infolist() if item.filename.startswith("tiles/")]) >= 1000
             assert road_zip.testzip() is None
         road_bytes = roads.read_bytes()
         assert 0 < len(road_bytes) <= 64 * 1024 * 1024
-        manifest["roadComfort"] = {"sourceDate": road_date.isoformat(), "region": "detmold", "size": len(road_bytes),
+        manifest[field] = {"sourceDate": road_date.isoformat(), "region": "detmold", "size": len(road_bytes),
                                    "sha256": hashlib.sha256(road_bytes).hexdigest()}
-        shutil.copyfile(roads, args.output / "roads-detmold.zip")
+        shutil.copyfile(roads, args.output / filename)
     (args.output / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"{source_date}: {len(content):,} bytes, SHA-256 {manifest['sha256']}")
 
