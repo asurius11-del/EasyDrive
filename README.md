@@ -9,3 +9,5 @@ Jeder Release enthält `manifest.json` mit Quelldatum, Dateigröße und SHA-256 
 ## Automatische Erneuerung
 
 Der Workflow lädt einmal wöchentlich den Deutschland-Auszug mit Prüfsumme, extrahiert die drei Kategorien und veröffentlicht einen geprüften Datenstand. Er verwendet ausschließlich kostenlose Standard-Runner in diesem öffentlichen Repository.
+
+Die vorgeschlagene Erweiterung lädt im selben Lauf den regionalen Detmold-Auszug, prüft die Prüfsumme und erzeugt mit `BuildOsmRoadComfort.java` (aus `scripts/routing-lab`) den Straßenkomfortbestand `roads-detmold.zip`. Die Manifest-Erweiterung `roadComfort` kündigt dessen Datum, Größe und SHA-256 an. Die App verwendet ältere Stations-Releases weiterhin und lädt den Straßenbestand erst nach Veröffentlichung eines passenden Manifests herunter. Die Veröffentlichung dieser Erweiterung im öffentlichen Datenrepository steht aus.

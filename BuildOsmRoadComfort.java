@@ -1,0 +1,90 @@
+import com.graphhopper.reader.ReaderElement;
+import com.graphhopper.reader.ReaderNode;
+import com.graphhopper.reader.ReaderWay;
+import com.graphhopper.reader.osm.OSMInputFile;
+import com.graphhopper.reader.osm.SkipOptions;
+import com.carrotsearch.hppc.LongHashSet;
+import com.carrotsearch.hppc.LongLongHashMap;
+import java.io.*;
+import java.time.LocalDate;
+import java.util.*;
+import java.util.zip.*;
+
+/** Regional road geometry and comfort attributes, derived solely from OSM. */
+class BuildOsmRoadComfort {
+    private static final Set<String> ROADS = Set.of("motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link", "secondary", "secondary_link", "tertiary", "tertiary_link", "unclassified", "residential", "living_street", "service", "track", "road");
+    private static final int GRID = 10_000; // 0.01 degree in microdegrees
+    private record Road(long[] nodes, int attributes) {}
+    private static double number(String value) {
+        try { return Double.parseDouble(value.trim().replace(',', '.').replaceAll("\\s*m$", "")); }
+        catch (NumberFormatException ignored) { return Double.NaN; }
+    }
+    private static int attributes(ReaderWay way) {
+        String highway = way.getTag("highway", ""), one = way.getTag("oneway", "");
+        boolean oneWay = Set.of("yes", "1", "-1", "true").contains(one) || highway.equals("motorway") || way.getTag("junction", "").equals("roundabout");
+        double width = number(way.getTag("width:effective", ""));
+        if (!Double.isFinite(width)) width = number(way.getTag("width:carriageway", ""));
+        if (!Double.isFinite(width)) width = number(way.getTag("width", ""));
+        double minimum = oneWay ? 3.0 : 4.5;
+        int size = 0; // 0 unknown, 1 recorded narrow, 2 estimated narrow, 3 recorded adequate, 4 inferred adequate
+        if (way.getTag("narrow", "").equals("yes")) size = 1;
+        else if (Double.isFinite(width) && width > 0) size = width < minimum ? 1 : 3;
+        else {
+            double estimated = number(way.getTag("est_width", ""));
+            double lanes = number(way.getTag("lanes", ""));
+            if (estimated > 0) size = estimated < minimum ? 2 : 4;
+            else if (!oneWay && lanes == 1) size = 2;
+            else if (lanes >= 2 || highway.startsWith("motorway") || highway.startsWith("trunk")) size = 4;
+        }
+        String lit = way.getTag("lit", "");
+        int light = Set.of("yes", "24/7", "automatic").contains(lit) ? 1 : Set.of("no", "disused").contains(lit) ? 2 : 0;
+        if (!way.getTag("lit:times", "").isBlank() && !way.getTag("lit:times", "").equals("24/7")) light = 0;
+        boolean motorway = highway.startsWith("motorway");
+        return size | (light << 3) | (motorway ? 32 : 0);
+    }
+    private static OSMInputFile open(File file, SkipOptions skip) throws Exception {
+        return new OSMInputFile(file).setWorkerThreads(2).setSkipOptions(skip).open();
+    }
+    private static long pack(int lat, int lon) { return ((long) lat << 32) | (lon & 0xFFFFFFFFL); }
+    public static void main(String[] args) throws Exception {
+        if (args.length != 3) throw new IllegalArgumentException("input.pbf source-date output.zip");
+        File pbf = new File(args[0]); LocalDate date = LocalDate.parse(args[1]);
+        var roads = new ArrayList<Road>(); var needed = new LongHashSet();
+        try (var reader = open(pbf, new SkipOptions(true, false, true))) {
+            ReaderElement element;
+            while ((element = reader.getNext()) != null) {
+                if (!(element instanceof ReaderWay way) || !ROADS.contains(way.getTag("highway", ""))) continue;
+                long[] nodes = way.getNodes().toArray(); if (nodes.length < 2) continue;
+                roads.add(new Road(nodes, attributes(way)));
+                for (long id : nodes) needed.add(id);
+            }
+        }
+        var points = new LongLongHashMap();
+        try (var reader = open(pbf, new SkipOptions(false, true, true))) {
+            ReaderElement element;
+            while ((element = reader.getNext()) != null) if (element instanceof ReaderNode node && needed.contains(node.getId()))
+                points.put(node.getId(), pack((int)Math.round(node.getLat()*1e6), (int)Math.round(node.getLon()*1e6)));
+        }
+        var tiles = new TreeMap<String, ByteArrayOutputStream>(); long segments = 0;
+        for (Road road : roads) for (int i=1; i<road.nodes.length; i++) {
+            if (!points.containsKey(road.nodes[i-1]) || !points.containsKey(road.nodes[i])) continue;
+            long a = points.get(road.nodes[i-1]), b = points.get(road.nodes[i]);
+            if (a == b) continue;
+            int y1=(int)(a>>32), x1=(int)a, y2=(int)(b>>32), x2=(int)b;
+            int minY=Math.floorDiv(Math.min(y1,y2)-300,GRID), maxY=Math.floorDiv(Math.max(y1,y2)+300,GRID);
+            int minX=Math.floorDiv(Math.min(x1,x2)-500,GRID), maxX=Math.floorDiv(Math.max(x1,x2)+500,GRID);
+            if ((long)(maxY-minY+1)*(maxX-minX+1)>1000) continue;
+            for(int y=minY;y<=maxY;y++) for(int x=minX;x<=maxX;x++) {
+                var out = new DataOutputStream(tiles.computeIfAbsent(y+"_"+x, k->new ByteArrayOutputStream()));
+                out.writeInt(y1); out.writeInt(x1); out.writeInt(y2); out.writeInt(x2); out.writeByte(road.attributes);
+            }
+            segments++;
+        }
+        try(var zip=new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(args[2])))) {
+            zip.putNextEntry(new ZipEntry("catalog.txt"));
+            zip.write(("1\ndetmold\n"+date+"\n© OpenStreetMap-Mitwirkende, ODbL 1.0\nhttps://www.openstreetmap.org/copyright\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)); zip.closeEntry();
+            for(var tile:tiles.entrySet()) { zip.putNextEntry(new ZipEntry("tiles/"+tile.getKey()+".bin")); tile.getValue().writeTo(zip); zip.closeEntry(); }
+        }
+        System.out.printf("%d ways, %d segments, %d tiles%n", roads.size(),segments,tiles.size());
+    }
+}
