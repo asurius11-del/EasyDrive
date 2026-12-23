@@ -32,14 +32,10 @@ jobs:
         run: |
           set -euo pipefail
           date=$(python3 -c 'import json; print(json.load(open("release/manifest.json"))["sourceDate"])')
-          tag="stations-$date"
+          tag="stations-$date-v3"
           latest_tag=$(gh release view --json tagName --jq .tagName)
-          # A same-day migration gets a separate release if the current release predates v2.
-          if [[ "$tag" == "$latest_tag" ]] && ! gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fxq 'roads-detmold-v2.zip'; then
-            tag="$tag-v2"
-          fi
           if [[ "$tag" > "$latest_tag" ]] && ! gh release view "$tag" > /dev/null 2>&1; then
-            gh release create "$tag" release/manifest.json release/stations.zip release/roads-detmold.zip release/roads-detmold-v2.zip --title "OSM Deutschland $date" --notes "© OpenStreetMap-Mitwirkende; ODbL 1.0. Quelle: Geofabrik." --latest
+            gh release create "$tag" release/manifest.json release/stations.zip release/roads-detmold.zip release/roads-detmold-v2.zip release/road-regions.json release/roads-r*.zip --title "OSM Deutschland $date" --notes "© OpenStreetMap-Mitwirkende; ODbL 1.0. Quelle: Geofabrik." --latest
           fi
           # A small version record preserves regular repository activity.
           gh release download --pattern manifest.json --output latest-manifest.json --clobber
