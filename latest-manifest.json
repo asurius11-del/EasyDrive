@@ -4,12 +4,18 @@
   "sourceDate": "2026-12-22",
   "attribution": "© OpenStreetMap-Mitwirkende, ODbL 1.0",
   "license": "https://www.openstreetmap.org/copyright",
-  "size": 3858520,
-  "sha256": "1e4caf27f3bf9d4f687eb502d6ff8e1826cd9b97ccb5f9b8d3be229611680c85",
+  "size": 3858589,
+  "sha256": "a1f526df2238a65c891f29fbbabedde5f660cb911dba470f79e034bc92d46f50",
   "roadComfort": {
     "sourceDate": "2026-12-22",
     "region": "detmold",
     "size": 14550449,
-    "sha256": "5de308f30b521433bdd6a3b53a852ef8e88b193aeb8689fe89046ffabf14ee33"
+    "sha256": "d6f91af5bad3482e960b38c2f1d7cb12b4c332e8d1117e6fa41ec89065a20bcc"
+  },
+  "roadComfortV2": {
+    "sourceDate": "2026-12-22",
+    "region": "detmold",
+    "size": 15958947,
+    "sha256": "82c3718a9bd7d008cbf24da6bb22200d512573d83955777a5bcff39cb225db07"
   }
 }
